@@ -3,8 +3,6 @@ A PostgreSQL 16 container refuses to start on a PostgreSQL 12 data directory
 ("database files are incompatible with server"), so existing installs must run
 `pg_upgrade` once. Fresh installs need nothing.
 
-The Alpine stack runs PostgreSQL 17 and is not covered here.
-
 Tested with: `postgres:12` → `tianon/postgres-upgrade:12-to-16` → `postgres:16`,
 cluster created with `--encoding=SQL_ASCII`.
 
@@ -13,21 +11,11 @@ data directory `/data/pgsql/data`, superuser `$DB_ADMIN_USER` from `.env`
 (default `postgres`; if you use another one such as `root`, put it in `SU`).
 
 ```bash
-export SU=postgres              # = DB_ADMIN_USER in .env
+export SU=postgres              # DB_ADMIN_USER in .env
 export OLD=/data/pgsql/data     # PG12 data (stays untouched)
 export NEW=/data/pgsql/16/data  # PG16 data (created by the upgrade)
 ```
-
-## Checklist
-
-- [ ] Maintenance window, no backup jobs running
-- [ ] Logical dump taken and verified
-- [ ] Tarball of the data directory taken
-- [ ] `pg_upgrade` finished without errors
-- [ ] `pg_hba.conf` rule added to the new cluster
-- [ ] Stack started on PG16, `status dir` OK, collations refreshed
-- [ ] Test job + catalog restore check
-- [ ] Old data kept until you are satisfied
+**Note:** DB Admin user it might be `root` in older installation, verify with `docker inspect bareos-bareos-db-1 --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^POSTGRES_USER='`
 
 ## 1. Stop everything and back up
 
@@ -59,8 +47,8 @@ with mode 700:
 sudo mkdir -p "$NEW" && sudo chown 999:999 "$NEW" && sudo chmod 700 "$NEW"
 ```
 
-Run the upgrade. **The new cluster must be created with the same encoding as
-the old one** (`SQL_ASCII`, required by the Bareos catalog), and with the same
+Run the upgrade. The new cluster must be created with the same encoding as
+the old one (`SQL_ASCII`, required by the Bareos catalog), and with the same
 superuser name, otherwise `pg_upgrade` aborts on an encoding mismatch:
 
 ```bash
@@ -79,10 +67,7 @@ the database size.
 > `tianon/postgres-upgrade` is published for amd64 only (Ubuntu images here are
 > amd64-only too). On an arm64 host add `--platform linux/amd64` (needs emulation).
 
-Success ends with "Upgrade Complete". The output also mentions
-`update_extensions.sql` if extensions need updating. Bareos uses none, but if
-the file exists in `$NEW`, run it (`psql -U $SU -f update_extensions.sql`).
-**Do not run `delete_old_cluster.sh` yet.**
+Success ends with "Upgrade Complete".
 
 ## 3. Allow connections from the other containers
 
