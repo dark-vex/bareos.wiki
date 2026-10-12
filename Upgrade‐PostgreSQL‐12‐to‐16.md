@@ -1,3 +1,5 @@
+# Upgrade the Ubuntu stack from PostgreSQL 12 to 16
+
 `docker-compose-ubuntu-pgsql.yml` moved from `postgres:12` to `postgres:16`.
 A PostgreSQL 16 container refuses to start on a PostgreSQL 12 data directory
 ("database files are incompatible with server"), so existing installs must run
