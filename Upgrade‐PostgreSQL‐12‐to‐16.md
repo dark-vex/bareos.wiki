@@ -1,4 +1,18 @@
-# Upgrade the Ubuntu stack from PostgreSQL 12 to 16
+# Upgrade the Ubuntu stack's PostgreSQL (12 → 16 → 17 → 18)
+
+> **Which section do I need?** `docker-compose-ubuntu-pgsql.yml` now runs
+> PostgreSQL **17**. The director images support catalog servers 16, 17 and 18
+> (`23-alpine`: 16 and 17 only). Pick your path:
+>
+> | You are on | Go to |
+> |:--|:--|
+> | 12 | Sections 1–6 below (12 → 16), then [Upgrade 16 → 17](#upgrade-16--17). Or jump straight to 17: use `tianon/postgres-upgrade:12-to-17` in step 2 and `postgres:17` everywhere else. |
+> | 16 | [Upgrade 16 → 17](#upgrade-16--17) |
+> | 17 | Nothing to do. Optional: [Upgrade 17 → 18](#upgrade-17--18) |
+>
+> Steps 1 (backup), 3 (`pg_hba.conf`), 5 (post-upgrade maintenance), 6 (cleanup)
+> and Rollback are identical for every hop; only the `pg_upgrade` command, the
+> directories and the compose volume change.
 
 `docker-compose-ubuntu-pgsql.yml` moved from `postgres:12` to `postgres:16`.
 A PostgreSQL 16 container refuses to start on a PostgreSQL 12 data directory
@@ -168,4 +182,81 @@ If `$OLD` was modified, restore from the tarball or the `pg_dumpall` dump.
 | `no pg_hba.conf entry for host …` | Step 3 skipped. |
 | `password authentication failed` | Superuser name differs from the one in `.env`; recreate `$NEW` with the right `-U`. |
 | `collation version mismatch` warning | Step 5 REINDEX + REFRESH COLLATION VERSION. |
+| `old cluster does not use data checksums but the new one does` (17 → 18) | PG18 `initdb` enables checksums by default. Add `--no-data-checksums` to `POSTGRES_INITDB_ARGS` and empty the target. |
+| `Error: in 18+, these Docker images are configured to store database data …` | PG18 image started with the volume at `/var/lib/postgresql/data`; mount it at `/var/lib/postgresql`. |
 | `$NEW` not empty on rerun | `pg_upgrade` needs an empty target: `sudo rm -rf $NEW/* $NEW/.[!.]*` and retry. |
+
+## Upgrade 16 → 17
+
+Same procedure as above (backup, `pg_upgrade`, `pg_hba.conf`, switch volume,
+maintenance), with these differences. The new cluster must again be created
+with `SQL_ASCII` and the same superuser name:
+
+```bash
+export SU=postgres
+export OLD=/data/pgsql/16/data    # PG16 data (or /data/pgsql/data if you never moved it)
+export NEW=/data/pgsql/17/data    # PG17 data (created by the upgrade)
+sudo mkdir -p "$NEW" && sudo chown 999:999 "$NEW" && sudo chmod 700 "$NEW"
+
+docker run --rm \
+  -e POSTGRES_INITDB_ARGS="-U $SU --encoding=SQL_ASCII" \
+  -v "$OLD":/var/lib/postgresql/16/data \
+  -v "$NEW":/var/lib/postgresql/17/data \
+  tianon/postgres-upgrade:16-to-17
+```
+
+Then add `host all all all md5` to `$NEW/pg_hba.conf` (step 3), and in
+`docker-compose-ubuntu-pgsql.yml` use `postgres:17` with:
+
+```yaml
+    volumes:
+      - /data/pgsql/17/data:/var/lib/postgresql/data
+```
+
+PG16 and PG17 ship the same glibc, so the collation-version warning from step 5
+normally does not appear for this hop.
+
+## Upgrade 17 → 18
+
+Optional: the director images already back up PG16/17/18, so you can stay on 17.
+
+PostgreSQL 18 images keep data in `/var/lib/postgresql/18/docker` and refuse a
+volume mounted at the old `/var/lib/postgresql/data`. Mount the volume at
+`/var/lib/postgresql` instead. The 18 initdb also enables data checksums by
+default, which makes `pg_upgrade` abort against a cluster without them, so pass
+`--no-data-checksums` (you can enable them later with `pg_checksums`).
+
+```bash
+export SU=postgres
+export OLD=/data/pgsql/17/data    # PG17 data
+export NEW=/data/pgsql/pg18       # becomes the volume root; the cluster lands in $NEW/18/docker
+sudo mkdir -p "$NEW/18" && sudo chown 999:999 "$NEW/18" && sudo chmod 700 "$NEW/18"
+
+docker run --rm \
+  -e POSTGRES_INITDB_ARGS="-U $SU --encoding=SQL_ASCII --no-data-checksums" \
+  -v "$OLD":/var/lib/postgresql/17/data \
+  -v "$NEW/18":/var/lib/postgresql/18 \
+  tianon/postgres-upgrade:17-to-18
+```
+
+(`tianon/postgres-upgrade:17-to-18` already writes the new cluster to
+`/var/lib/postgresql/18/docker`, the location the `postgres:18` image expects.)
+
+Add `host all all all md5` to `$NEW/18/docker/pg_hba.conf` (step 3), then in
+`docker-compose-ubuntu-pgsql.yml`:
+
+```yaml
+    image: postgres:18
+    volumes:
+      - /data/pgsql/pg18:/var/lib/postgresql     # was ...:/var/lib/postgresql/data
+```
+
+After starting, run the post-upgrade maintenance from step 5. PG18 only needs
+`vacuumdb --all --analyze-in-stages --missing-stats-only`.
+
+> **Tested** (Docker Desktop, amd64 images, named volumes, cluster created with
+> `SQL_ASCII`, role `bareos` + 1000-row table): 12 → 17, 16 → 17 and 17 → 18
+> all end with "Upgrade Complete"; the new server reports `SQL_ASCII`, the data
+> is intact, and remote logins are refused until the `pg_hba.conf` rule from
+> step 3 is added.
+
